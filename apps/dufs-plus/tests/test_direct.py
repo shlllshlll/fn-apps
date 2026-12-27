@@ -21,6 +21,10 @@ class DirectTests(unittest.TestCase):
                 config.normalize(dict(cfg, direct_port=port))
         with self.assertRaises(config.ConfigError):
             config.normalize(dict(cfg, direct_enabled=True))
+        write_cfg = config.normalize(dict(cfg, mode="write", allow_symlink=True))
+        argv = config.dufs_argv(write_cfg, "/tmp", "/tmp/files.sock", "/app/dufsplus/files", "/tmp/dufs.log")
+        self.assertIn("--external-symlinks", argv)
+        self.assertNotIn("--allow-symlink", argv)
 
     @unittest.skipUnless(os.getenv("DUFS_BIN"), "set DUFS_BIN to a local dufs binary")
     def test_lifecycle(self):

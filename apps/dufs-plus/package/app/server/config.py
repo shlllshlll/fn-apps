@@ -229,7 +229,7 @@ def dufs_argv(cfg, root, socket_path, prefix, log_path):
     if cfg.get("allow_hash"):
         argv.append("--allow-hash")
     if cfg.get("allow_symlink"):
-        argv.append("--allow-symlink")
+        argv.append("--external-symlinks")
     if cfg.get("enable_cors"):
         argv.append("--enable-cors")
     if cfg.get("compress"):

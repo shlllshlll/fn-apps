@@ -5,21 +5,21 @@
     "minor": 4
   },
   "dufs": {
-    "version": "0.47.0",
+    "version": "0.49.0",
     "assets": {
       "amd64": {
         "asset": "x86_64-unknown-linux-musl",
-        "sha256": "c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4"
+        "sha256": "2d86e3ea13391e123be73490f1e8c705bdda7b3de81c5c8f4231fc8bf0b72638"
       },
       "arm64": {
         "asset": "aarch64-unknown-linux-musl",
-        "sha256": "faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a"
+        "sha256": "22b24199fd12eb28e9d80ffc889751c6fa2c718ce420c71550a297baed94197d"
       }
     }
   },
   "state": {
-    "patch": 0,
-    "dufs_shipped": "0.47.0",
-    "fpk_version": "1.4.0"
+    "patch": 1,
+    "dufs_shipped": "0.49.0",
+    "fpk_version": "1.4.1"
   }
 }

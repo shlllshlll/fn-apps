@@ -10,7 +10,7 @@
 | --- | --- |
 | 应用 ID | `dufsplus` |
 | 显示名 | DUFS Plus |
-| dufs 版本 | 0.47.0（musl 静态链接，x86_64 / aarch64 各一份） |
+| dufs 版本 | 0.49.0（musl 静态链接，x86_64 / aarch64 各一份） |
 | 管理服务 | Python 3，**纯标准库**，直接用系统自带的 `/usr/bin/python3` |
 | 运行时依赖 | **无**。不声明 `install_dep_apps`，不装任何运行时应用，不 import 任何第三方包 |
 | 应用架构 | `x86`（amd64）与 `arm`（arm64）两个独立包 |
@@ -259,8 +259,8 @@ fnpack                                            # PATH 里
 
 | 组件 | 版本 | 校验 |
 | --- | --- | --- |
-| dufs (x86_64 musl) | 0.47.0 | `c715c44b…206aa4`（见 `tools/versions.json`） |
-| dufs (aarch64 musl) | 0.47.0 | `faf1c961…95800a`（见 `tools/versions.json`） |
+| dufs (x86_64 musl) | 0.49.0 | `2d86e3ea…0b72638`（见 `tools/versions.json`） |
+| dufs (aarch64 musl) | 0.49.0 | `22b24199…ed94197d`（见 `tools/versions.json`） |
 | 管理服务 | 本仓库 `package/app/server/` | 纯文本，无编译产物 |
 | fnpack | 1.2.3 (darwin-arm64) | `d40cb008…e74bf77` |
 
