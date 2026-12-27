@@ -5,7 +5,10 @@
 做法是先用遮罩"挖"出文件夹轮廓和箭头，再让底色透出来，
 比直接在白色上画色块更干净，降采样到 64px 也不会有锯齿边。
 """
+import os
 from PIL import Image, ImageDraw
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 S = 1024
 BG_TOP = (59, 130, 246)     # blue-500
@@ -63,7 +66,8 @@ def main():
         "package/app/ui/images/icon_64.png": 64,
         "package/app/ui/images/icon_256.png": 256,
     }
-    for path, size in targets.items():
+    for rel_path, size in targets.items():
+        path = os.path.join(APP_DIR, rel_path)
         img.resize((size, size), Image.LANCZOS).save(path, format="PNG", optimize=True)
         print(f"wrote {path} ({size}x{size})")
 

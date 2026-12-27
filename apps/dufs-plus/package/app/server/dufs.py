@@ -4,6 +4,7 @@
 这样对外只有一个 pid 文件，"应用是否在运行"不会有第二套答案。
 """
 
+import config as config_mod
 import http.client
 import os
 import signal
@@ -26,8 +27,8 @@ class UnixHTTPConnection(http.client.HTTPConnection):
     def connect(self):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
         self.sock = sock
+        sock.connect(self._socket_path)
 
 
 def unix_request(socket_path, method, url, timeout=5):
@@ -109,12 +110,15 @@ class Supervisor(object):
                     cwd=root,
                     stdout=err,
                     stderr=err,
-                    preexec_fn=os.setsid,   # 独立进程组，停止时整组收割
+                    start_new_session=True,   # 独立进程组，停止时整组收割
                     close_fds=True,
                 )
             except OSError as exc:
                 raise RuntimeError("启动 dufs 失败：%s" % exc)
 
+            finally:
+                if self.error_log:
+                    err.close()
             self._proc = proc
             self._started_at = time.time()
             self._last_error = ""
@@ -122,7 +126,7 @@ class Supervisor(object):
             self._stopped_by_user = False
 
         try:
-            self._wait_healthy(proc, timeout=15.0)
+            self._wait_healthy(proc, cfg.get("direct_port"), timeout=15.0 if self.socket_path else 3.0)
         except RuntimeError as exc:
             detail = self.tail_error_log(3)
             self.stop()
@@ -130,13 +134,23 @@ class Supervisor(object):
                 self._last_error = str(exc) + (("；dufs 输出：" + detail) if detail else "")
             raise
 
-    def _wait_healthy(self, proc, timeout):
+    def _wait_healthy(self, proc, port, timeout):
         deadline = time.time() + timeout
         url = self.prefix + "/__dufs__/health"
         while time.time() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError("dufs 进程启动后立即退出（退出码 %s）" % proc.returncode)
             try:
+                if not self.socket_path:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    try:
+                        conn.request("GET", url)
+                        if conn.getresponse().status == 200 and proc.poll() is None:
+                            return
+                    finally:
+                        conn.close()
+                    time.sleep(0.25)
+                    continue
                 status, _, _ = unix_request(self.socket_path, "GET", url, timeout=2)
                 if status == 200:
                     _chmod_quiet(self.socket_path, 0o666)
@@ -144,7 +158,7 @@ class Supervisor(object):
             except (OSError, http.client.HTTPException):
                 pass
             time.sleep(0.25)
-        raise RuntimeError("dufs 在 15 秒内未就绪")
+        raise RuntimeError("dufs 在 %g 秒内未就绪" % timeout)
 
     def stop(self):
         with self._lock:
@@ -204,7 +218,52 @@ class Supervisor(object):
         return text[-400:] if len(text) > 400 else text
 
 
+class FileServices(Supervisor):
+    """网关和直连分别使用带前缀和无前缀的 dufs，共用启停操作。"""
+
+    def __init__(self, binary, socket_path, prefix, access_log, error_log):
+        super().__init__(binary, socket_path, prefix, access_log, error_log)
+        self.direct = Supervisor(binary, "", "", access_log, error_log)
+        self.direct_error = ""
+
+    def start(self, cfg, root, argv):
+        with self._lock:
+            if not self.running() and self.direct.running():
+                self.direct.stop()
+            super().start(cfg, root, argv)
+            self.direct_error = ""
+            if cfg["direct_enabled"] and not self.direct.running():
+                port = cfg["direct_port"]
+                try:
+                    with socket.socket() as probe:
+                        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        probe.bind(("0.0.0.0", port))
+                    args = config_mod.dufs_argv(cfg, root, None, "", self.access_log)
+                    self.direct.start(cfg, root, args)
+                except (RuntimeError, OSError) as exc:
+                    self.direct_error = "独立端口 %s 启动失败，请检查端口占用和日志。%s" % (port, exc)
+                    raise RuntimeError(self.direct_error) from exc
+
+    def stop(self):
+        with self._lock:
+            self.direct.stop()
+            self.direct_error = ""
+            super().stop()
+
+    def restart(self, cfg, root, argv):
+        with self._lock:
+            super().restart(cfg, root, argv)
+
+    def status(self, argv):
+        with self._lock:
+            data = super().status(argv)
+            data.update(direct_running=self.direct.running(), direct_error=self.direct_error)
+            return data
+
+
 def _silent_unlink(path):
+    if not path:
+        return
     try:
         os.unlink(path)
     except OSError:

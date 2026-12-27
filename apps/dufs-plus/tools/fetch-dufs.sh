@@ -5,9 +5,11 @@
 # 本脚本不再内嵌任何"魔法数字"，避免两处版本号互相追不上。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSIONS="${ROOT}/tools/versions.json"
-CACHE="${ROOT}/build/cache"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_NAME="$(basename "$APP_DIR")"
+REPO_ROOT="$(cd "${APP_DIR}/../.." && pwd)"
+VERSIONS="${APP_DIR}/tools/versions.json"
+CACHE="${REPO_ROOT}/build/${APP_NAME}/cache"
 PINS="${CACHE}/pins.txt"
 
 mkdir -p "$CACHE"
@@ -42,7 +44,7 @@ while IFS=: read -r target asset want_sha version; do
   [[ -n "$target" ]] || continue
   LAST_VERSION="$version"
 
-  dest_dir="${ROOT}/overlay-${target}/app/bin"
+  dest_dir="${APP_DIR}/overlay-${target}/app/bin"
   mkdir -p "$dest_dir"
 
   archive="${CACHE}/${asset}-v${version}.tar.gz"

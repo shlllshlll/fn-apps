@@ -39,6 +39,9 @@ def default_config(root=""):
         "enable_cors": False,
         "compress": "low",
         "log_format": "",
+        "direct_enabled": False,
+        "direct_port": 5050,
+        "direct_anonymous": False,
         "auth_enabled": False,
         "auth_user": "",
         "auth_password": "",
@@ -163,6 +166,21 @@ def normalize(cfg):
         if any(ch in cfg["auth_password"] for ch in "\n\r\x00"):
             raise ConfigError("密码不能包含换行")
 
+    for key in ("direct_enabled", "direct_anonymous"):
+        if type(cfg.get(key)) is not bool:
+            raise ConfigError("独立端口开关必须是布尔值")
+    port = cfg.get("direct_port")
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ConfigError("独立端口必须是 1024 到 65535 之间的整数")
+    if cfg["direct_enabled"] and not cfg["direct_anonymous"]:
+        if not cfg["auth_enabled"]:
+            raise ConfigError("请启用 dufs 账号，或明确勾选匿名只读访问")
+        for rule in auth_rules(cfg):
+            account, sep, paths = rule.rpartition("@")
+            user, _, password = account.partition(":")
+            if not (user and password and sep and paths):
+                raise ConfigError("独立端口的每条鉴权规则都需要用户名、口令和路径")
+
     cfg["version"] = CONFIG_VERSION
     return cfg
 
@@ -182,7 +200,13 @@ def dufs_argv(cfg, root, socket_path, prefix, log_path):
 
     用 argv 而不是 YAML 配置：不经过任何引号解析，路径里带空格或引号也不会变形。
     """
-    argv = [root, "--bind", socket_path, "--path-prefix", prefix]
+    if socket_path:
+        argv = [root, "--bind", socket_path, "--path-prefix", prefix]
+    else:
+        argv = [root, "--bind", "0.0.0.0", "--port", str(cfg["direct_port"])]
+        if cfg["direct_anonymous"]:
+            cfg = dict(cfg, auth_enabled=False, allow_upload=False,
+                       allow_delete=False, allow_symlink=False)
 
     render = cfg.get("render")
     if render == "try_index":

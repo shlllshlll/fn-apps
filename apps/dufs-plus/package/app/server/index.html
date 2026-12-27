@@ -71,7 +71,7 @@ main{max-width:940px; margin:16px auto 0; padding:0 22px; display:grid; gap:16px
 .card .hint{font-size:12.5px; color:var(--muted); margin:0 0 14px; line-height:1.6}
 .row{display:flex; gap:10px; align-items:center}
 .row input{flex:1}
-input[type=text],input[type=password],textarea{
+input[type=text],input[type=password],input[type=number],textarea{
   width:100%; padding:8px 11px; border:1px solid var(--line); border-radius:9px;
   background:var(--bg); color:var(--text); font-size:13.5px; font-family:inherit;
 }
@@ -129,7 +129,7 @@ details summary{cursor:pointer; font-size:12.5px; color:var(--muted); margin-top
 .tab.active{background:var(--bg); border-color:var(--line); color:var(--accent); font-weight:600; margin-bottom:-1px}
 /* 文件视图：铺满标签栏以下的剩余空间 */
 .filesview{flex:1 1 auto; min-height:0; background:var(--bg); display:flex; flex-direction:column}
-.filesview.hidden{display:none}
+.row.hidden,.filesview.hidden{display:none}
 .filesview .bar{display:flex; align-items:center; gap:8px; padding:6px 14px; border-bottom:1px solid var(--line); background:var(--card); font-size:12.5px; color:var(--muted)}
 .filesview iframe{flex:1; width:100%; border:0; background:#fff}
 body.files-mode{padding-bottom:0}
@@ -222,6 +222,24 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
       <label class="field"><span>高级：自定义规则（每行一条，填写后忽略上面的账号）</span>
         <textarea id="auth_rules" rows="3" spellcheck="false" placeholder="admin:pass@/:rw&#10;guest:pass@/"></textarea>
       </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>独立端口访问</h2>
+    <p class="hint">无需登录飞牛，仅提供文件服务。使用 HTTP 监听所有 IPv4 网卡，请仅在可信网络使用。</p>
+    <label class="check"><input type="checkbox" id="direct_enabled">开启独立端口</label>
+    <div id="direct-options">
+      <label class="field"><span>端口（1024–65535）</span>
+        <input type="number" id="direct_port" min="1024" max="65535" value="5050">
+      </label>
+      <label class="check" style="margin:12px 0 6px"><input type="checkbox" id="direct_anonymous">允许匿名只读访问</label>
+      <p class="hint">默认使用上方 dufs 账号。勾选后，任何能连接此端口的人都能免密码读取和下载文件，网关权限保持不变。</p>
+    </div>
+    <p class="hint" id="direct-status"></p>
+    <div class="row hidden" id="direct-link">
+      <input type="text" readonly id="direct-url" aria-label="已生效的直连地址">
+      <button class="btn" id="direct-copy">复制地址</button>
     </div>
   </section>
 
@@ -346,6 +364,12 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
 
     filesURL = app.files_url || (BASE + "/files/");
 
+    $("direct-link").classList.toggle("hidden", !d.direct_running);
+    $("direct-status").textContent = d.direct_running
+      ? "运行中 · 地址使用当前主机名，远程访问时请替换为 NAS 局域网 IP。"
+      : d.direct_error || (cfg.direct_enabled ? "独立端口未运行" : "独立端口已关闭");
+    $("direct-url").value = d.direct_running ? "http://" + location.hostname + ":" + cfg.direct_port + "/" : "";
+
     var box = $("warnings");
     box.innerHTML = "";
     (state.warnings || []).forEach(function (w) {
@@ -365,6 +389,10 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
       $("allow_hash").checked = !!cfg.allow_hash;
       $("allow_symlink").checked = !!cfg.allow_symlink;
       $("enable_cors").checked = !!cfg.enable_cors;
+      $("direct_enabled").checked = cfg.direct_enabled;
+      $("direct_port").value = cfg.direct_port;
+      $("direct_anonymous").checked = cfg.direct_anonymous;
+      $("direct-options").hidden = !cfg.direct_enabled;
       $("auth_enabled").checked = !!cfg.auth_enabled;
       $("auth_user").value = cfg.auth_user || "";
       $("auth_password").value = cfg.auth_password || "";
@@ -465,6 +493,9 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
     // 写能力只由权限档位决定，避免界面上出现"只读但仍能删除"的诡异组合。
     cfg.allow_upload = (mode === "write");
     cfg.allow_delete = (mode === "write");
+    cfg.direct_enabled = $("direct_enabled").checked;
+    cfg.direct_port = Number($("direct_port").value);
+    cfg.direct_anonymous = $("direct_anonymous").checked;
     cfg.auth_enabled = $("auth_enabled").checked;
     cfg.auth_user = $("auth_user").value.trim();
     cfg.auth_password = $("auth_password").value;
@@ -478,7 +509,7 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
     $("savehint").textContent = "保存中…";
     api("/config", { method: "PUT", body: JSON.stringify(collect()) }).then(function (res) {
       $("btn-save").disabled = false;
-      if (!res || res.ok === false || res.error) {
+      if (!res || (res.ok === false && !res.restart_error) || res.error) {
         $("savehint").textContent = "保存失败。";
         toast((res && (res.error || res.restart_error)) || "保存失败", true);
         return;
@@ -486,8 +517,8 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
       dirty = false;
       $("savehint").textContent = res.restart_error
         ? "配置已保存，但重启 dufs 失败：" + res.restart_error
-        : "已保存并生效。";
-      toast(res.restart_error ? "已保存，重启失败" : "已保存并生效", !!res.restart_error);
+        : res.action === "left-stopped" ? "已保存，启动服务后生效。" : "已保存并生效。";
+      toast($("savehint").textContent, !!res.restart_error);
       load();
     });
   }
@@ -624,7 +655,27 @@ body.files-mode .warnings,body.files-mode main,body.files-mode .savebar{display:
     $("btn-refresh-log").addEventListener("click", refreshLog);
     $("auth_enabled").addEventListener("change", function () { syncAuthBox(); markDirty(); });
 
-    ["root", "hidden", "auth_user", "auth_password", "auth_rules"].forEach(function (id) {
+    $("direct_enabled").addEventListener("change", function () {
+      $("direct-options").hidden = !this.checked;
+      if (!this.checked) {
+        $("direct_anonymous").checked = false;
+        if (!$("direct_port").value) $("direct_port").value = 5050;
+      }
+      markDirty();
+    });
+    $("direct-copy").addEventListener("click", async function () {
+      var input = $("direct-url");
+      input.select();
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(input.value);
+        else if (!document.execCommand("copy")) throw Error();
+        toast("地址已复制");
+      } catch (err) {
+        toast("已选中地址，请手动复制", true);
+      }
+    });
+
+    ["direct_port", "direct_anonymous", "root", "hidden", "auth_user", "auth_password", "auth_rules"].forEach(function (id) {
       $(id).addEventListener("input", markDirty);
     });
     ["allow_search", "allow_archive", "allow_hash", "allow_symlink", "enable_cors", "auth_readonly"]

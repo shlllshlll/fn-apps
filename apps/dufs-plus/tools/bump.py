@@ -12,12 +12,12 @@
 
 用法：
 
-    tools/bump.py --sync            # 默认；build 时自动调用，幂等
-    tools/bump.py --app minor       # 我们自己的逻辑升级：1.0.x -> 1.1.0
-    tools/bump.py --app major       # 1.0.x -> 2.0.0
-    tools/bump.py --patch           # 仅手动 +1（应急，平时不用）
-    tools/bump.py --check           # 只比对不写盘；不一致退出 1，供 CI 用
-    tools/bump.py --show            # 打印当前状态
+    apps/dufs-plus/tools/bump.py --sync            # 默认；build 时自动调用，幂等
+    apps/dufs-plus/tools/bump.py --app minor       # 我们自己的逻辑升级：1.0.x -> 1.1.0
+    apps/dufs-plus/tools/bump.py --app major       # 1.0.x -> 2.0.0
+    apps/dufs-plus/tools/bump.py --patch           # 仅手动 +1（应急，平时不用）
+    apps/dufs-plus/tools/bump.py --check           # 只比对不写盘；不一致退出 1，供 CI 用
+    apps/dufs-plus/tools/bump.py --show            # 打印当前状态
 """
 
 import argparse
@@ -166,7 +166,7 @@ def main():
         if manifest_version != version:
             sys.stderr.write(
                 "bump: 版本不一致 —— manifest=%s，按规则应为 %s（%s）。"
-                "跑一次 tools/bump.py --sync 修正。\n"
+                "跑一次 apps/dufs-plus/tools/bump.py --sync 修正。\n"
                 % (manifest_version, version, reason))
             return 1
         print("bump: 版本一致 %s（%s）" % (version, reason))

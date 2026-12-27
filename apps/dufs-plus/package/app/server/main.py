@@ -154,9 +154,12 @@ def main():
               % (cfg_path, cfg.get("root_path", ""), cfg.get("mode"), created))
         return 0
 
+    try:
+        config_mod.normalize(cfg)
+    except config_mod.ConfigError as exc:
+        fail("配置不合法：%s" % exc)
     if created:
         try:
-            config_mod.normalize(cfg)
             config_mod.save(cfg, cfg_path)
         except (config_mod.ConfigError, OSError) as exc:
             log("写入默认配置失败：%s" % exc)
@@ -175,7 +178,7 @@ def main():
     error_log = os.path.join(var_dir, "dufs.err.log")
     ui_path = os.path.join(app_dest, "server", "index.html")
 
-    supervisor = dufs_mod.Supervisor(dufs_bin, files_socket, prefix + "/files",
+    supervisor = dufs_mod.FileServices(dufs_bin, files_socket, prefix + "/files",
                                      access_log, error_log)
 
     ctx = web.Context(
@@ -246,7 +249,8 @@ def main():
         if hup_event.is_set():
             hup_event.clear()
             try:
-                reload_from_disk(ctx)
+                with ctx.service_lock:
+                    reload_from_disk(ctx)
                 log("配置已重新加载")
             except (RuntimeError, OSError, config_mod.ConfigError) as exc:
                 log("重新加载配置失败：%s" % exc)

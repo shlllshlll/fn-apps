@@ -1,89 +1,102 @@
 #!/usr/bin/env bash
-# 一键构建：推进版本 → 取 dufs 二进制 → 校验 → 隔离 staging 打包 → 解包复核。
-#
-# 版本规则（详见 README）：fpk = <app.major>.<app.minor>.<patch>
-#   - dufs 版本变了，patch 自动 +1
-#   - 我们自己的逻辑变了，用 ./build.sh --app minor|major 推进前两位
+# 统一构建入口：调度 apps/<app>/build.sh。
 #
 # 用法：
-#   ./build.sh                    # 正常构建（自动跟随 dufs 版本）
-#   ./build.sh --no-bump          # 不碰版本号（CI 用，避免在流水线里改文件）
-#   ./build.sh --app minor        # 先推进逻辑小版本再构建
-#   ./build.sh --fnpack /path     # 指定 fnpack（CI 用环境变量 FNPACK_BIN）
+#   ./build.sh <app> [构建参数...]     # 构建指定应用，例如 ./build.sh dufs-plus
+#   ./build.sh --all [构建参数...]     # 依次构建 apps/ 下所有应用
+#   ./build.sh --list                 # 列出仓库内所有可构建应用
+#
+# 常用透传参数（由各应用 build.sh 处理）：
+#   --no-bump                         # 不碰版本号（CI 用）
+#   --app minor|major                 # 推进应用逻辑版本再构建
+#   --fnpack /path/to/fnpack          # 指定 fnpack（或设置环境变量 FNPACK_BIN）
+#   --out /path/to/dist               # 自定义产物输出目录
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIST="${ROOT}/dist"
+APPS_DIR="${ROOT}/apps"
 
-APP_BUMP=""
-DO_BUMP=1
-FNPACK_ARG=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --no-bump) DO_BUMP=0; shift ;;
-    --app) APP_BUMP="${2:-}"; shift 2 ;;
-    --fnpack) FNPACK_ARG="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
-    *) echo "未知参数：$1" >&2; exit 2 ;;
-  esac
-done
+usage() {
+  sed -n '2,13p' "$0"
+}
 
-# ---- fnpack 解析：显式参数 > FNPACK_BIN > PATH > 本机 skill 缓存 ----
-resolve_fnpack() {
-  if [[ -n "$FNPACK_ARG" ]]; then echo "$FNPACK_ARG"; return; fi
-  if [[ -n "${FNPACK_BIN:-}" ]]; then echo "$FNPACK_BIN"; return; fi
-  if command -v fnpack >/dev/null 2>&1; then command -v fnpack; return; fi
-  local cached
-  cached="$(ls -1 "${HOME}/.cache/fn-fpk-builder-skill/fnpack/1.2.3"/*/fnpack 2>/dev/null | head -n 1 || true)"
-  if [[ -n "$cached" ]]; then echo "$cached"; return; fi
+list_apps() {
+  local dir
+  for dir in "${APPS_DIR}"/*; do
+    [[ -d "$dir" && -f "${dir}/build.sh" ]] || continue
+    basename "$dir"
+  done
+}
+
+# 支持传目录名（如 dufs-plus）或 manifest 里的 appname（如 dufsplus）
+resolve_app() {
+  local query="$1"
+  if [[ -d "${APPS_DIR}/${query}" && -f "${APPS_DIR}/${query}/build.sh" ]]; then
+    echo "$query"
+    return 0
+  fi
+  local dir manifest appname
+  for dir in "${APPS_DIR}"/*; do
+    manifest="${dir}/package/manifest"
+    [[ -f "$manifest" && -f "${dir}/build.sh" ]] || continue
+    appname="$(sed -nE 's/^appname[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$manifest" | head -n 1)"
+    if [[ "$appname" == "$query" ]]; then
+      basename "$dir"
+      return 0
+    fi
+  done
   return 1
 }
 
-FNPACK="$(resolve_fnpack || true)"
-if [[ -z "$FNPACK" || ! -x "$FNPACK" ]]; then
-  cat >&2 <<'MSG'
-找不到可用的 fnpack（1.2.3）。三种任选：
-  1) 装 fn-fpk-builder-skill 后跑 python3 <skill>/scripts/fpk.py toolchain --install
-  2) 下载官方二进制后用 --fnpack 指定
-  3) 设置环境变量 FNPACK_BIN
-MSG
+if [[ $# -eq 0 ]]; then
+  usage
+  echo
+  echo "可用应用："
+  list_apps | sed 's/^/  - /'
   exit 2
 fi
 
-echo "==> 1/4 版本推进（fnpack: ${FNPACK}）"
-if [[ "$DO_BUMP" == "1" ]]; then
-  if [[ -n "$APP_BUMP" ]]; then
-    python3 "${ROOT}/tools/bump.py" --app "$APP_BUMP"
-  else
-    python3 "${ROOT}/tools/bump.py" --sync
-  fi
-else
-  echo "    已跳过（--no-bump），使用 manifest 现值"
-fi
-python3 "${ROOT}/tools/bump.py" --check
-
-echo "==> 2/4 获取并校验 dufs 二进制"
-"${ROOT}/tools/fetch-dufs.sh"
-
-echo "==> 3/4 检查包内容"
-for target in amd64 arm64; do
-  [[ -x "${ROOT}/overlay-${target}/app/bin/dufs" ]] \
-    || { echo "缺少 overlay-${target}/app/bin/dufs" >&2; exit 1; }
-done
-# 管理服务必须是纯脚本：一旦混进编译产物，就等于悄悄换了技术路线。
-if find "${ROOT}/package/app/server" -type f ! -name '*.py' ! -name '*.html' | grep -q .; then
-  echo "package/app/server 里出现了非脚本文件，请确认是否误引入二进制：" >&2
-  find "${ROOT}/package/app/server" -type f ! -name '*.py' ! -name '*.html' >&2
-  exit 1
-fi
-for f in "${ROOT}"/package/app/server/*.py; do
-  python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])" "$f"
-done
-echo "    全部 Python 文件语法检查通过"
-
-echo "==> 4/4 打包并审计（隔离 staging）"
-python3 "${ROOT}/tools/package.py" --fnpack "$FNPACK" --out "$DIST" --arch both
-
-echo
-echo "==> 产物"
-ls -lh "${DIST}"/*.fpk "${DIST}"/*.sha256
+case "$1" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  --list)
+    list_apps
+    exit 0
+    ;;
+  --all)
+    shift
+    apps=()
+    while IFS= read -r app; do
+      [[ -n "$app" ]] && apps+=("$app")
+    done < <(list_apps)
+    if [[ "${#apps[@]}" -eq 0 ]]; then
+      echo "apps/ 下没有找到可构建的应用" >&2
+      exit 1
+    fi
+    for app in "${apps[@]}"; do
+      echo "============================================================"
+      echo "==> 构建应用：${app}"
+      echo "============================================================"
+      "${APPS_DIR}/${app}/build.sh" "$@"
+    done
+    ;;
+  -*)
+    echo "未知参数：$1" >&2
+    usage >&2
+    exit 2
+    ;;
+  *)
+    query="$1"
+    shift
+    app="$(resolve_app "$query" || true)"
+    if [[ -z "$app" ]]; then
+      echo "找不到应用：${query}" >&2
+      echo "可用应用：" >&2
+      list_apps | sed 's/^/  - /' >&2
+      exit 2
+    fi
+    exec "${APPS_DIR}/${app}/build.sh" "$@"
+    ;;
+esac

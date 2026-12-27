@@ -9,7 +9,12 @@
 只用标准库；fnpack 由调用方通过 --fnpack 或 FNPACK_BIN 指定。
 
 用法：
-    tools/package.py --fnpack /path/to/fnpack --out dist --arch both
+    tools/package.py --project apps/dufs-plus/package \
+        --overlay-amd64 apps/dufs-plus/overlay-amd64 \
+        --overlay-arm64 apps/dufs-plus/overlay-arm64 \
+        --fnpack /path/to/fnpack --out dist/dufs-plus --arch both
+    tools/package.py --project apps/pure-script-app/package \
+        --fnpack /path/to/fnpack --out dist/pure-script-app --arch all
 """
 
 import argparse
@@ -24,7 +29,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-ARCH_TO_PLATFORM = {"amd64": "x86", "arm64": "arm"}
+ARCH_TO_PLATFORM = {"amd64": "x86", "arm64": "arm", "all": "all"}
 
 # 这些文件不允许出现在包里：本机元数据、版本库、密钥
 FORBIDDEN_NAMES = {".DS_Store", ".git", ".env", "id_rsa", "id_ed25519"}
@@ -202,7 +207,10 @@ def audit_fpk(path, arch, expect_platform):
             elif kind == "elf":
                 got = elf_arch(head)
                 native.append((member.name, got))
-                if got != arch:
+                if arch == "all":
+                    problems.append("platform=all 的包不能包含原生 ELF 二进制：%s (%s)"
+                                    % (member.name, got))
+                elif got != arch:
                     problems.append("ELF 架构不符：%s 是 %s，目标 %s"
                                     % (member.name, got, arch))
     return problems, native
@@ -217,7 +225,7 @@ def build_one(arch, project, overlay, fnpack, out_dir, version_override):
     os.makedirs(out)
     try:
         copy_project(project, stage)
-        applied = apply_overlay(overlay, stage, arch)
+        applied = apply_overlay(overlay, stage, arch) if overlay else []
 
         manifest_path = os.path.join(stage, "manifest")
         text = open(manifest_path, encoding="utf-8").read()
@@ -256,19 +264,19 @@ def build_one(arch, project, overlay, fnpack, out_dir, version_override):
         print("    platform=%s  原生二进制=%s  覆盖=%s"
               % (platform,
                  ", ".join("%s(%s)" % (n, a) for n, a in native) or "无",
-                 ", ".join(applied)))
+                 ", ".join(applied) or "无"))
         return final_path
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="打包 fnOS FPK（自包含）")
-    parser.add_argument("--project", default=os.path.join(ROOT, "package"))
+    parser = argparse.ArgumentParser(description="打包 fnOS FPK（自包含，多应用通用）")
+    parser.add_argument("--project", required=True, help="应用包骨架目录（如 apps/dufs-plus/package）")
     parser.add_argument("--out", default=os.path.join(ROOT, "dist"))
-    parser.add_argument("--arch", default="both", choices=("amd64", "arm64", "both"))
-    parser.add_argument("--overlay-amd64", default=os.path.join(ROOT, "overlay-amd64"))
-    parser.add_argument("--overlay-arm64", default=os.path.join(ROOT, "overlay-arm64"))
+    parser.add_argument("--arch", default="both", choices=("amd64", "arm64", "both", "all"))
+    parser.add_argument("--overlay-amd64", default="")
+    parser.add_argument("--overlay-arm64", default="")
     parser.add_argument("--fnpack", default=os.environ.get("FNPACK_BIN", ""))
     parser.add_argument("--version", default="", help="覆盖 manifest 版本（一般不用）")
     args = parser.parse_args()
@@ -276,12 +284,15 @@ def main():
     fnpack = args.fnpack
     if not fnpack:
         raise SystemExit("package: 未指定 fnpack，请用 --fnpack 或设置 FNPACK_BIN")
+    fnpack = os.path.abspath(fnpack)
     if not (os.path.isfile(fnpack) and os.access(fnpack, os.X_OK)):
         raise SystemExit("package: fnpack 不可执行：%s" % fnpack)
+    if args.arch == "all" and (args.overlay_amd64 or args.overlay_arm64):
+        raise SystemExit("package: --arch all 为架构无关包，不支持 overlay")
 
     os.makedirs(args.out, exist_ok=True)
     targets = ["amd64", "arm64"] if args.arch == "both" else [args.arch]
-    overlays = {"amd64": args.overlay_amd64, "arm64": args.overlay_arm64}
+    overlays = {"amd64": args.overlay_amd64, "arm64": args.overlay_arm64, "all": ""}
     try:
         for arch in targets:
             build_one(arch, args.project, overlays[arch], fnpack, args.out, args.version)

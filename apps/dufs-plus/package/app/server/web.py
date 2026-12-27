@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import socketserver
+import threading
 import time
 import urllib.parse
 
@@ -20,7 +21,7 @@ import dufs as dufs_mod
 from browse import Browser, BrowseError, volume_roots
 
 APP_NAME = "dufsplus"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.4.0"
 
 # 逐跳头不能透传，否则会破坏新连接上的语义。
 HOP_BY_HOP = {
@@ -33,6 +34,7 @@ class Context(object):
     """把运行期依赖集中在一处，handler 只读它。"""
 
     def __init__(self, **kw):
+        self.service_lock = threading.RLock()
         self.prefix = kw["prefix"]
         self.app_dest = kw["app_dest"]
         self.etc_dir = kw["etc_dir"]
@@ -268,13 +270,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command in ("GET", "HEAD"):
                 return self._send_json(200, ctx.cfg)
             if self.command in ("PUT", "POST"):
-                return self._handle_save_config()
+                with self.ctx.service_lock:
+                    return self._handle_save_config()
             return self._send_json(405, {"ok": False, "error": "只支持 GET/PUT"})
 
         if endpoint == "action":
             if self.command != "POST":
                 return self._send_json(405, {"ok": False, "error": "只支持 POST"})
-            return self._handle_action()
+            with self.ctx.service_lock:
+                return self._handle_action()
 
         if endpoint == "logs":
             if self.command not in ("GET", "HEAD"):
@@ -345,12 +349,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         argv = ctx.dufs_argv(merged)
         op_error, action = "", "left-stopped"
         try:
-            if ctx.supervisor.running():
-                ctx.supervisor.restart(merged, merged.get("root_path", ""), argv)
-                action = "restarted"
-            elif not ctx.supervisor.stopped_by_user():
-                ctx.supervisor.start(merged, merged.get("root_path", ""), argv)
-                action = "started"
+            if not ctx.supervisor.stopped_by_user():
+                action = "restarted" if ctx.supervisor.running() else "started"
+                ctx.supervisor.restart(merged, root_now, argv)
         except (RuntimeError, OSError) as exc:
             op_error = str(exc)
 

@@ -3,9 +3,14 @@ name: fpk
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["*-v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      app:
+        description: "要构建的应用目录名（留空或 all 表示全部）"
+        required: false
+        default: "all"
 
 permissions:
   contents: write
@@ -20,9 +25,84 @@ env:
   FNPACK_LINUX_AMD64_SHA256: "54b97fa7b70968c4d05c79840f5daeff508957d0bb2062fdb0376d00d9615c93"
 
 jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      apps: ${{ steps.resolve.outputs.apps }}
+      tag_version: ${{ steps.resolve.outputs.tag_version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 解析待构建的应用列表
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          INPUT_APP: ${{ inputs.app }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+
+          apps_root = Path("apps")
+          available = sorted(
+              p.name for p in apps_root.iterdir()
+              if p.is_dir() and (p / "build.sh").is_file()
+          )
+          if not available:
+              sys.exit("::error::apps/ 下没有找到包含 build.sh 的应用")
+
+          def resolve_app(name):
+              if name in available:
+                  return name
+              for app in available:
+                  manifest = apps_root / app / "package" / "manifest"
+                  if manifest.is_file():
+                      text = manifest.read_text(encoding="utf-8")
+                      m = re.search(r"^appname\s*=\s*(\S+)", text, re.MULTILINE)
+                      if m and m.group(1) == name:
+                          return app
+              return None
+
+          tag_version = ""
+          if os.environ.get("IS_TAG") == "true":
+              ref = os.environ["REF_NAME"]
+              m = re.match(r"^(.+)-v(\d+\.\d+\.\d+.*)$", ref)
+              if not m:
+                  sys.exit(f"::error::标签格式无效：{ref}，期望 <app>-v<version>（例如 dufs-plus-v1.4.0）")
+              app_key, tag_version = m.group(1), m.group(2)
+              resolved = resolve_app(app_key)
+              if not resolved:
+                  sys.exit(f"::error::标签 {ref} 找不到对应应用 {app_key}（可用：{', '.join(available)}）")
+              selected = [resolved]
+          elif os.environ.get("EVENT_NAME") == "workflow_dispatch":
+              req = (os.environ.get("INPUT_APP") or "all").strip()
+              if not req or req == "all":
+                  selected = available
+              else:
+                  resolved = resolve_app(req)
+                  if not resolved:
+                      sys.exit(f"::error::找不到应用 {req}（可用：{', '.join(available)}）")
+                  selected = [resolved]
+          else:
+              selected = available
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"apps={json.dumps(selected)}\n")
+              f.write(f"tag_version={tag_version}\n")
+          print("selected apps:", selected, "tag_version:", tag_version or "<none>")
+          PY
+
   build:
+    needs: discover
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.discover.outputs.apps) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -33,18 +113,28 @@ jobs:
       - name: 版本一致性检查
         run: |
           set -euo pipefail
-          python3 tools/bump.py --show
-          python3 tools/bump.py --check
+          if [[ -f "apps/${{ matrix.app }}/tools/bump.py" ]]; then
+            python3 "apps/${{ matrix.app }}/tools/bump.py" --show
+            python3 "apps/${{ matrix.app }}/tools/bump.py" --check
+          fi
 
-      - name: 标签与 manifest 版本一致
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 单元测试
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME#v}"
-          manifest_version="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' package/manifest)"
-          echo "tag=${tag} manifest=${manifest_version}"
-          test "${tag}" = "${manifest_version}" || {
-            echo "::error::标签 ${tag} 与 manifest 版本 ${manifest_version} 不一致"; exit 1; }
+          if [[ -d "apps/${{ matrix.app }}/tests" ]]; then
+            python3 -m unittest discover -s "apps/${{ matrix.app }}/tests" -v
+          fi
+
+      - name: 标签与 manifest 版本一致
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG_VERSION: ${{ needs.discover.outputs.tag_version }}
+        run: |
+          set -euo pipefail
+          manifest_version="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "apps/${{ matrix.app }}/package/manifest")"
+          echo "app=${{ matrix.app }} tag=${TAG_VERSION} manifest=${manifest_version}"
+          test "${TAG_VERSION}" = "${manifest_version}" || {
+            echo "::error::标签版本 ${TAG_VERSION} 与 apps/${{ matrix.app }}/package/manifest 版本 ${manifest_version} 不一致"; exit 1; }
 
       - name: 安装 fnpack（钉版本 + 校验哈希）
         run: |
@@ -55,30 +145,30 @@ jobs:
           echo "${FNPACK_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/fnpack" | sha256sum --check
           chmod 755 "${RUNNER_TEMP}/fnpack"
 
-      - name: 构建（双架构）
+      - name: 构建 FPK
         run: |
           set -euo pipefail
-          FNPACK_BIN="${RUNNER_TEMP}/fnpack" ./build.sh --no-bump
+          FNPACK_BIN="${RUNNER_TEMP}/fnpack" ./build.sh "${{ matrix.app }}" --no-bump
 
       - name: 上传产物
         uses: actions/upload-artifact@v7
         with:
-          name: fpk
+          name: fpk-${{ matrix.app }}
           path: |
-            dist/*.fpk
-            dist/*.sha256
+            dist/${{ matrix.app }}/*.fpk
+            dist/${{ matrix.app }}/*.sha256
           if-no-files-found: error
           retention-days: 14
 
       - name: 发布 Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(dist/*.fpk dist/*.sha256)
-          test "${#files[@]}" -ge 4
+          files=("dist/${{ matrix.app }}"/*.fpk "dist/${{ matrix.app }}"/*.sha256)
+          test "${#files[@]}" -ge 2
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
           else
